@@ -107,7 +107,7 @@ func run() error {
     chain := mw.Default(cfg)
 
     srv, err := api.NewHTTPServer(
-        cfg.GetServer().GetHttp()["default"],
+        cfg, "default", // the server.http.default section
         func(s *api.HTTPServer) {
             // pb.RegisterNoteServiceHTTPServer(s, svc)
         },

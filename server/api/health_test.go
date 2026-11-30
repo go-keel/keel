@@ -17,12 +17,12 @@ import (
 	stream "github.com/go-keel/keel/server/api"
 )
 
-func startHealthServer(t *testing.T, streamRegister ...stream.StreamRegister) string {
+func startHealthServer(t *testing.T, rawRegister ...stream.RawRegister) string {
 	t.Helper()
-	srvT, err := stream.NewHTTPServer(&conf.Server_HTTP{
+	srvT, err := stream.NewHTTPServer(httpConfig(&conf.Server_HTTP{
 		Addr: "127.0.0.1:0",
 		Auth: rawAuthConfig(),
-	}, func(s *khttp.Server) {}, mw.Default(nil), streamRegister...)
+	}), "", func(s *khttp.Server) {}, mw.Default(nil), rawRegister...)
 	if err != nil {
 		t.Fatalf("NewHTTPServer: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestHealth_AnonymousOnAuthServer(t *testing.T) {
 
 // A prefix route mounted at the root, such as an SPA, does not swallow /health.
 func TestHealth_WinsOverPrefixRoute(t *testing.T) {
-	base := startHealthServer(t, func(sc *stream.StreamContext) {
+	base := startHealthServer(t, func(sc *stream.RawContext) {
 		sc.Anonymous().HandlePrefix("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte("spa"))
 		}))
@@ -72,9 +72,9 @@ func TestHealth_WinsOverPrefixRoute(t *testing.T) {
 
 // The user registering /health again: the mux does not error and would silently shadow it, so this must become a startup error.
 func TestHealth_ConflictFailsStartup(t *testing.T) {
-	_, err := stream.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"},
+	_, err := stream.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "",
 		func(s *khttp.Server) {}, mw.Default(nil),
-		func(sc *stream.StreamContext) {
+		func(sc *stream.RawContext) {
 			sc.Anonymous().HandleFunc(stream.HealthPath, func(http.ResponseWriter, *http.Request) {})
 		})
 	if err == nil || !strings.Contains(err.Error(), stream.HealthPath) {
@@ -84,7 +84,7 @@ func TestHealth_ConflictFailsStartup(t *testing.T) {
 
 // A contract endpoint (generated code registers via Route, with a method) declaring /health also fails startup.
 func TestHealth_ContractRouteConflictFailsStartup(t *testing.T) {
-	_, err := stream.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"},
+	_, err := stream.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "",
 		func(s *khttp.Server) {
 			s.Route("/").GET(stream.HealthPath, func(khttp.Context) error { return nil })
 		}, mw.Default(nil))

@@ -10,9 +10,9 @@ import (
 	keelauth "github.com/go-keel/keel/middleware/auth"
 )
 
-// Filter is the http.Handler wrapper for raw routes (bypassing the middleware chain). With required=true a missing or
-// invalid credential is always rejected (StreamContext.RequireLogin); with required=false both pass, but a valid
-// credential still writes the identity (StreamContext.Anonymous), consistent with the contract endpoints' anonymous
+// Filter is the http.Handler wrapper for raw routes (bypassing most of the middleware chain). With required=true a
+// missing or invalid credential is always rejected (RawContext.RequireLogin); with required=false both pass, but a
+// valid credential still writes the identity (RawContext.Anonymous), consistent with the contract endpoints' anonymous
 // allow-list.
 //
 // Rejection reuses khttp.DefaultErrorEncoder (server/api does not customise ErrorEncoder, and contract endpoints'

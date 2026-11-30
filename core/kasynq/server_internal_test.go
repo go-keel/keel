@@ -4,6 +4,7 @@ package kasynq
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/hibiken/asynq"
@@ -28,8 +29,8 @@ func workerTestConfig() *kconfig.Config {
 func TestNewWorkerServer_DuplicateTaskNameReturnsError(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
 	_, err := NewNamedWorkerServer(workerTestConfig(), rdb, "default", func(r HandlerRegistrar) {
-		r.HandleFunc("dup", func(context.Context, []byte) error { return nil })
-		r.HandleFunc("dup", func(context.Context, []byte) error { return nil })
+		r.HandleFunc("dup", func(context.Context, []byte, DeliveryInfo) HandlerResult { return OK() })
+		r.HandleFunc("dup", func(context.Context, []byte, DeliveryInfo) HandlerResult { return OK() })
 	})
 	if err == nil {
 		t.Fatal("duplicate task registration should return an error, not panic")
@@ -89,7 +90,7 @@ func TestWorkerServer_PanicMarksSpanError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new worker server: %v", err)
 	}
-	w.HandleFunc("boom", func(ctx context.Context, payload []byte) error { panic("kaboom") })
+	w.HandleFunc("boom", func(context.Context, []byte, DeliveryInfo) HandlerResult { panic("kaboom") })
 
 	if err := w.mux.ProcessTask(context.Background(), asynq.NewTask("boom", nil)); err == nil {
 		t.Fatal("panic should be converted to error")
@@ -122,5 +123,39 @@ func TestWorkerServer_MuxEscapeHatchKeepsMiddleware(t *testing.T) {
 	}
 	if span.status != codes.Error {
 		t.Errorf("span status = %v, want Error; otel middleware must still apply", span.status)
+	}
+}
+
+// A handler's result decides what asynq does with the run: OK is done, RetryLater is retried per the retry policy,
+// Failed is archived at once (asynq.SkipRetry), and the zero result is retried like RetryLater.
+func TestHandleFunc_ResultDecidesRetry(t *testing.T) {
+	cause := errors.New("cause")
+	cases := []struct {
+		name      string
+		result    HandlerResult
+		wantErr   bool
+		wantSkip  bool
+		wantCause bool
+	}{
+		{name: "OK", result: OK()},
+		{name: "RetryLater", result: RetryLater(cause), wantErr: true, wantCause: true},
+		{name: "Failed", result: Failed(cause), wantErr: true, wantSkip: true, wantCause: true},
+		{name: "Failed without error", result: Failed(nil), wantErr: true, wantSkip: true},
+		{name: "zero", result: HandlerResult{}, wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1"})
+			w, err := NewNamedWorkerServer(workerTestConfig(), rdb, "default", func(r HandlerRegistrar) {
+				r.HandleFunc("t", func(context.Context, []byte, DeliveryInfo) HandlerResult { return c.result })
+			})
+			if err != nil {
+				t.Fatalf("new worker server: %v", err)
+			}
+			err = w.mux.ProcessTask(context.Background(), asynq.NewTask("t", nil))
+			if (err != nil) != c.wantErr || errors.Is(err, asynq.SkipRetry) != c.wantSkip || errors.Is(err, cause) != c.wantCause {
+				t.Fatalf("error = %v; want error %v, SkipRetry %v, cause %v", err, c.wantErr, c.wantSkip, c.wantCause)
+			}
+		})
 	}
 }

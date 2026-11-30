@@ -137,7 +137,7 @@ func GetAcceptLanguage(ctx context.Context) string {
 }
 
 // GetRemoteIP returns the client IP. Inside the middleware chain it reads x-keel-remote-address; outside the chain
-// (raw routes, filters mounted via StreamContext.Filter, passing r.Context()) it reads the value api.NewHTTPServer
+// (raw routes, filters mounted via RawContext.Filter, passing r.Context()) it reads the value api.NewHTTPServer
 // computed before routing with this port's client_ip config, also after Set has given that ctx metadata of its own.
 // Outside the chain there is no incoming metadata, so WithTrustIncoming has no effect and the value is always the one
 // computed at this hop.

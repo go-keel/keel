@@ -204,20 +204,22 @@ type captureRegistrar struct{ h ConsumerHandler }
 
 func (c *captureRegistrar) Register(h ConsumerHandler, _ ConsumerOptions) { c.h = h }
 
-// A payload that does not decode gives up without calling fn, and the decode error is the give-up reason, so the log and
-// the dead letter advisory say why.
+// A payload that does not decode, an empty body included, gives up without calling fn, and the decode error is the
+// give-up reason, so the log and the dead letter advisory say why.
 func TestEventHandleDecodeFailureReason(t *testing.T) {
-	r := &captureRegistrar{}
-	called := false
-	NewEventType[testEventPayload](NewStream("t"), "created").Handle(r, func(context.Context, testEventPayload, DeliveryInfo) HandlerResult {
-		called = true
-		return OK()
-	}, EventOptions{Durable: "d"})
-	cs := newTestConsumer("d")
-	cs.handler = r.h
-	res, reason := cs.safeHandle(context.Background(), &Delivery{Body: []byte("{not json")})
-	if called || res.kind != resultFailed || !strings.Contains(reason, "decode created payload") {
-		t.Errorf("got (called=%v, %v, %q), want Failed with the decode error as reason", called, res, reason)
+	for _, body := range []string{"{not json", ""} {
+		r := &captureRegistrar{}
+		called := false
+		NewEventType[testEventPayload](NewStream("t"), "created").Handle(r, func(context.Context, testEventPayload, DeliveryInfo) HandlerResult {
+			called = true
+			return OK()
+		}, EventOptions{Durable: "d"})
+		cs := newTestConsumer("d")
+		cs.handler = r.h
+		res, reason := cs.safeHandle(context.Background(), &Delivery{Body: []byte(body)})
+		if called || res.kind != resultFailed || !strings.Contains(reason, "decode created payload") {
+			t.Errorf("body %q: got (called=%v, %v, %q), want Failed with the decode error as reason", body, called, res, reason)
+		}
 	}
 }
 

@@ -112,9 +112,9 @@ A thin wrapper over `encoding/json`, the codec Keel uses for every JSON it encod
 payloads, HTTP client bodies), so a value has one encoding on every path. Map keys come out sorted, so the same value
 always serialises the same way.
 
-- **Empty input unmarshals to nil error and leaves the target unchanged.** `encoding/json` reports `unexpected end of JSON input`; an empty
-  message body or cache value is normal, and this keeps "no content" apart from "broken content". Check the length
-  first when empty must be an error.
+- **It behaves exactly like `encoding/json`**, empty input included: that is an error (`unexpected end of JSON input`),
+  so an empty event or task payload is rejected rather than decoded into the zero value. Check the length first where
+  empty means "no content".
 - **`MarshalOrDefault` is for logs** and other places where a failed encoding is not worth handling.
 
 ## Rule errors (`pkg/rule`)

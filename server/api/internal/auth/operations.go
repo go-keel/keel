@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -27,8 +28,21 @@ func (l *operationWhiteList) Contains(operation string) bool {
 	return exists
 }
 
+// livenessOperations are the gRPC health service's methods, anonymous like the HTTP /health: they say only whether the
+// process serves, and their descriptors live in grpc-go, so the anonymous annotation cannot be put on them. Without
+// this, a client's health check (on by default in Kratos, and it carries no token) is rejected by a server with auth,
+// which then counts as unhealthy, and every call to it fails.
+var livenessOperations = []string{
+	grpc_health_v1.Health_Check_FullMethodName,
+	grpc_health_v1.Health_Watch_FullMethodName,
+	grpc_health_v1.Health_List_FullMethodName,
+}
+
 func newOperationWhiteList() *operationWhiteList {
 	allowAnonymousOperations := make(map[string]struct{})
+	for _, op := range livenessOperations {
+		allowAnonymousOperations[op] = struct{}{}
+	}
 
 	files := protoregistry.GlobalFiles
 

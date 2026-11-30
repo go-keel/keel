@@ -86,7 +86,7 @@ is then whatever the client wrote; Keel cannot tell, so the fix is in the proxy'
 
 ### Outside the chain
 
-`GetRemoteIP` inside the chain reads `x-keel-remote-address`. Outside it, in a raw route or a `StreamContext.Filter`
+`GetRemoteIP` inside the chain reads `x-keel-remote-address`. Outside it, in a raw route or a `RawContext.Filter`
 filter, pass `r.Context()`: it returns the value `api.NewHTTPServer` computed before routing with this port's
 `client_ip` config, and `WithTrustedMetadata` has no effect there. When neither exists (a server you built yourself)
 it returns an empty string rather than recomputing, because recomputing would silently ignore the port's trusted

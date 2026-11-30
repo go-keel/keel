@@ -42,7 +42,7 @@ var errHealthConflict = errs.Rules.New("api.health-route-conflict",
 // mux does not error but lets the framework's earlier route silently shadow it, and that endpoint is never called
 // again. This turns it into a startup error. WalkRoute lists only routes that declare methods; the framework's route
 // declares none and is not among them, so any match is a conflict. Conflicts with raw routes are caught when
-// StreamRoute registers them.
+// RawRoute registers them.
 func checkHealthConflict(srv *khttp.Server) error {
 	conflict := false
 	_ = srv.WalkRoute(func(info khttp.RouteInfo) error {

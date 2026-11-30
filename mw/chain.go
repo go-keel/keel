@@ -3,10 +3,12 @@ package mw
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/go-kratos/kratos/v3/middleware"
 
 	"github.com/go-keel/keel/internal/authslot"
+	"github.com/go-keel/keel/internal/chainlinks"
 	"github.com/go-keel/keel/internal/errs"
 )
 
@@ -124,6 +126,19 @@ func passthrough(h middleware.Handler) middleware.Handler { return h }
 
 func init() {
 	authslot.Fill = func(chain any, m Middleware) { chain.(*Chain).fillAuth(m) }
+	chainlinks.Pick = func(chain any, slots ...string) []Middleware { return chain.(*Chain).pick(slots...) }
+}
+
+// pick returns the middleware of the named slots the chain has, in chain order. Reachable only through
+// internal/chainlinks from the api server constructors, which run these links around raw routes.
+func (c *Chain) pick(slots ...string) []Middleware {
+	var out []Middleware
+	for _, s := range c.slots {
+		if slices.Contains(slots, s.name) {
+			out = append(out, s.mw)
+		}
+	}
+	return out
 }
 
 // fillAuth puts the auth middleware a server built from its own auth config into the auth slot. It is reachable only

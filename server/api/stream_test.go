@@ -186,13 +186,13 @@ func TestWebSocketHandler_ReadLimit(t *testing.T) {
 	}
 }
 
-// Wiring regression: auth.cookie_name in the server config must reach StreamContext.RequireLogin.
+// Wiring regression: auth.cookie_name in the server config must reach RawContext.RequireLogin.
 // Requests sent directly by the browser (img/EventSource/WebSocket handshake/download links) carry only the cookie,
 // not the Authorization header; with an httpOnly cookie session, failing to get the token there makes the whole class
 // of stream extension points unusable.
 func TestStreamContextAuth_CookieSession(t *testing.T) {
 	const secret = "test-secret"
-	srv, err := stream.NewHTTPServer(&conf.Server_HTTP{
+	srv, err := stream.NewHTTPServer(httpConfig(&conf.Server_HTTP{
 		Addr: "127.0.0.1:0",
 		Auth: &conf.Server_Auth{
 			Enabled:    true,
@@ -200,7 +200,7 @@ func TestStreamContextAuth_CookieSession(t *testing.T) {
 			JwtSecret:  secret,
 			CookieName: "sess",
 		},
-	}, func(s *khttp.Server) {}, mw.Default(nil), func(sc *stream.StreamContext) {
+	}), "", func(s *khttp.Server) {}, mw.Default(nil), func(sc *stream.RawContext) {
 		sc.RequireLogin().Handle("/protected", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			claims, _ := auth.FromContext(r.Context())
 			sub, _ := claims["sub"].(string)

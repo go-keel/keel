@@ -40,12 +40,13 @@ func TestMarshalSortsMapKeysInsideStruct(t *testing.T) {
 	}
 }
 
-func TestUnmarshalEmptyInputReturnsNil(t *testing.T) {
+// Empty input is an error, as in encoding/json: an empty body must not decode into the zero value.
+func TestUnmarshalEmptyInputIsAnError(t *testing.T) {
 	var v map[string]any
-	if err := json.Unmarshal("", &v); err != nil {
-		t.Fatalf("Unmarshal(\"\") = %v, want nil", err)
+	if err := json.Unmarshal("", &v); err == nil {
+		t.Fatal(`Unmarshal("") = nil, want an error`)
 	}
-	if err := json.UnmarshalBytes(nil, &v); err != nil {
-		t.Fatalf("UnmarshalBytes(nil) = %v, want nil", err)
+	if err := json.UnmarshalBytes(nil, &v); err == nil {
+		t.Fatal("UnmarshalBytes(nil) = nil, want an error")
 	}
 }

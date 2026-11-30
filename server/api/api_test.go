@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/go-keel/keel/conf"
+	"github.com/go-keel/keel/core/kconfig"
 	"github.com/go-keel/keel/middleware/auth"
+	"github.com/go-keel/keel/middleware/locale"
 	"github.com/go-keel/keel/middleware/metadata"
 	"github.com/go-keel/keel/mw"
 	"github.com/go-keel/keel/pkg/jwt"
@@ -21,6 +23,8 @@ import (
 	kgrpc "github.com/go-kratos/kratos/v3/transport/grpc"
 	khttp "github.com/go-kratos/kratos/v3/transport/http"
 	"github.com/gorilla/websocket"
+	"github.com/nicksnyder/go-i18n/v2/i18n"
+	"golang.org/x/text/language"
 	"google.golang.org/genproto/googleapis/api/httpbody"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -51,10 +55,10 @@ func signRaw(t *testing.T, sub string) string {
 // /anon through Anonymous(), and both write claims["sub"] (or "anon" if missing) back to the response body.
 func startRawAuthServer(t *testing.T, authCfg *conf.Server_Auth) string {
 	t.Helper()
-	srvT, err := api.NewHTTPServer(&conf.Server_HTTP{
+	srvT, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{
 		Addr: "127.0.0.1:0",
 		Auth: authCfg,
-	}, func(s *khttp.Server) {}, mw.Default(nil), func(sc *api.StreamContext) {
+	}), "", func(s *khttp.Server) {}, mw.Default(nil), func(sc *api.RawContext) {
 		sc.RequireLogin().HandleFunc("/required", func(w http.ResponseWriter, r *http.Request) {
 			claims, _ := auth.FromContext(r.Context())
 			sub, _ := claims["sub"].(string)
@@ -80,6 +84,45 @@ func startRawAuthServer(t *testing.T, authCfg *conf.Server_Auth) string {
 	go func() { _ = srv.Start(context.Background()) }()
 	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
 	return "http://" + ep.Host
+}
+
+// A raw route runs inside the server chain's metadata and locale links, like a contract endpoint: its handler
+// translates into the request's language and reads the propagated x-keel-* metadata, through RequireLogin and
+// Anonymous alike.
+func TestRawRouteGetsTheChainsLocaleAndMetadata(t *testing.T) {
+	bundle := i18n.NewBundle(language.English)
+	bundle.MustAddMessages(language.French, &i18n.Message{ID: "Greeting", Other: "bonjour"})
+	chain := mw.Default(nil)
+	mw.WithLocale(chain, bundle)
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		msg := locale.Localize(r.Context(), &i18n.Message{ID: "Greeting", Other: "hello"})
+		_, _ = io.WriteString(w, msg+"|"+metadata.Get(r.Context(), "x-keel-tenant"))
+	}
+	srvT, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0", Auth: rawAuthConfig()}), "",
+		func(*khttp.Server) {}, chain, func(sc *api.RawContext) {
+			sc.RequireLogin().HandleFunc("/required", handler)
+			sc.Anonymous().HandleFunc("/anon", handler)
+		})
+	if err != nil {
+		t.Fatalf("NewHTTPServer: %v", err)
+	}
+	srv := srvT.(*khttp.Server)
+	ep, err := srv.Endpoint()
+	if err != nil {
+		t.Fatalf("endpoint: %v", err)
+	}
+	go func() { _ = srv.Start(context.Background()) }()
+	t.Cleanup(func() { _ = srv.Stop(context.Background()) })
+
+	for _, path := range []string{"/required", "/anon"} {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ep.Host+path, nil)
+		req.Header.Set("Accept-Language", "fr")
+		req.Header.Set("X-Keel-Tenant", "t1")
+		req.Header.Set("Authorization", "Bearer "+signRaw(t, "u1"))
+		if code, body := getBody(t, req); code != http.StatusOK || body != "bonjour|t1" {
+			t.Errorf("%s: status=%d body=%q, want 200 %q", path, code, body, "bonjour|t1")
+		}
+	}
 }
 
 func getBody(t *testing.T, req *http.Request) (int, string) {
@@ -191,9 +234,9 @@ func TestRawRoute_Anonymous_ValidCredentialWritesIdentity(t *testing.T) {
 // One of the three server-construction errors: login declared (RequireLogin) but the server has no authentication;
 // there is no verifier to check with, so the declaration itself is wrong.
 func TestNewHTTPServer_RequireLoginWithoutServerAuth(t *testing.T) {
-	_, err := api.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"},
+	_, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "",
 		func(s *khttp.Server) {}, mw.Default(nil),
-		func(sc *api.StreamContext) {
+		func(sc *api.RawContext) {
 			sc.RequireLogin().HandleFunc("/x", func(w http.ResponseWriter, r *http.Request) {})
 		})
 	if err == nil {
@@ -203,20 +246,20 @@ func TestNewHTTPServer_RequireLoginWithoutServerAuth(t *testing.T) {
 
 // Server-construction error two: the chain has no auth slot at all (Minimal() does not reserve one), yet config enables authentication.
 func TestNewHTTPServer_NoAuthSlotInChain(t *testing.T) {
-	_, err := api.NewHTTPServer(&conf.Server_HTTP{
+	_, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{
 		Addr: "127.0.0.1:0",
 		Auth: rawAuthConfig(),
-	}, func(s *khttp.Server) {}, mw.Minimal())
+	}), "", func(s *khttp.Server) {}, mw.Minimal())
 	if err == nil {
 		t.Fatal("expected error: chain has no auth slot")
 	}
 }
 
 func TestNewGRPCServer_NoAuthSlotInChain(t *testing.T) {
-	_, err := api.NewGRPCServer(&conf.Server_GRPC{
+	_, err := api.NewGRPCServer(grpcConfig(&conf.Server_GRPC{
 		Addr: "127.0.0.1:0",
 		Auth: rawAuthConfig(),
-	}, func(*kgrpc.Server) {}, mw.Minimal())
+	}), "", func(*kgrpc.Server) {}, mw.Minimal())
 	if err == nil {
 		t.Fatal("expected error: chain has no auth slot")
 	}
@@ -233,7 +276,7 @@ func startIPServer(t *testing.T, chain *mw.Chain, clientIP *conf.Server_ClientIP
 		}
 		return ctx.String(http.StatusOK, out.(string))
 	}
-	srvT, err := api.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0", ClientIp: clientIP}, func(s *khttp.Server) {
+	srvT, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0", ClientIp: clientIP}), "", func(s *khttp.Server) {
 		r := s.Route("/")
 		r.GET("/ip", func(ctx khttp.Context) error { return inChain(ctx, metadata.GetRemoteIP) })
 		r.GET("/md", func(ctx khttp.Context) error {
@@ -330,15 +373,15 @@ func TestNewHTTPServer_ClientIPTrustIncoming(t *testing.T) {
 	}
 }
 
-// GetRemoteIP outside the chain: raw routes and filters mounted via StreamContext.Filter both get the address computed
+// GetRemoteIP outside the chain: raw routes and filters mounted via RawContext.Filter both get the address computed
 // with this port's client_ip config. The list trusts only 10.0.0.0/8 and test requests come from the local host, so
 // getting 127.0.0.1 shows this port's config is used; the default rule (trust the local host) would return 1.1.1.1
 // from X-Forwarded-For.
 func TestNewHTTPServer_ClientIPOutsideChain(t *testing.T) {
-	srvT, err := api.NewHTTPServer(&conf.Server_HTTP{
+	srvT, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{
 		Addr:     "127.0.0.1:0",
 		ClientIp: &conf.Server_ClientIP{TrustedProxies: []string{"10.0.0.0/8"}},
-	}, func(*khttp.Server) {}, mw.Default(nil), func(sc *api.StreamContext) {
+	}), "", func(*khttp.Server) {}, mw.Default(nil), func(sc *api.RawContext) {
 		sc.Filter(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-Filter-IP", metadata.GetRemoteIP(r.Context()))
@@ -377,8 +420,8 @@ func TestNewHTTPServer_ClientIPOutsideChain(t *testing.T) {
 }
 
 func TestStreamContext_FilterNil(t *testing.T) {
-	_, err := api.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"}, func(*khttp.Server) {}, mw.Default(nil),
-		func(sc *api.StreamContext) { sc.Filter(nil) })
+	_, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "", func(*khttp.Server) {}, mw.Default(nil),
+		func(sc *api.RawContext) { sc.Filter(nil) })
 	if err == nil {
 		t.Fatal("want error for nil filter")
 	}
@@ -464,7 +507,7 @@ func newContractServer(t *testing.T, hits *atomic.Int32) (base string) {
 		},
 	}
 
-	srvT, err := api.NewHTTPServer(cfg, registerContractRoutes, chain)
+	srvT, err := api.NewHTTPServer(httpConfig(cfg), "", registerContractRoutes, chain)
 	if err != nil {
 		t.Fatalf("NewHTTPServer: %v", err)
 	}
@@ -717,7 +760,7 @@ func startWhoServer(t *testing.T, fn func(ctx context.Context) (string, error)) 
 			},
 		}},
 	}
-	srvT, err := api.NewGRPCServer(&conf.Server_GRPC{Addr: "127.0.0.1:0"}, func(s *kgrpc.Server) {
+	srvT, err := api.NewGRPCServer(grpcConfig(&conf.Server_GRPC{Addr: "127.0.0.1:0"}), "", func(s *kgrpc.Server) {
 		s.RegisterService(&desc, struct{}{})
 	}, mw.Default(nil))
 	if err != nil {
@@ -849,7 +892,7 @@ func newStreamServer(t *testing.T, hits *atomic.Int32, handlerCtx chan<- context
 			JwtSecret: testSecret,
 		},
 	}
-	srv, err := api.NewGRPCServer(cfg, func(s *kgrpc.Server) {
+	srv, err := api.NewGRPCServer(grpcConfig(cfg), "", func(s *kgrpc.Server) {
 		s.RegisterService(&desc, struct{}{})
 	}, chain)
 	if err != nil {
@@ -961,13 +1004,40 @@ func TestGRPCStreamAuthRejectsAtOpen(t *testing.T) {
 	}
 }
 
+// The gRPC health service is a liveness check like the HTTP /health: on a server with auth it answers without a token,
+// so a client's own health check (on by default, and it carries no token) does not mark the server unhealthy.
+func TestGRPCHealthNeedsNoTokenOnAServerWithAuth(t *testing.T) {
+	var hits atomic.Int32
+	addr := newStreamServer(t, &hits, make(chan context.Context, 1))
+	cc, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	cli := grpc_health_v1.NewHealthClient(cc)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	resp, err := cli.Check(ctx, &grpc_health_v1.HealthCheckRequest{})
+	if err != nil || resp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("Check without a token = %v, %v; want SERVING", resp.GetStatus(), err)
+	}
+	st, err := cli.Watch(ctx, &grpc_health_v1.HealthCheckRequest{})
+	if err != nil {
+		t.Fatalf("Watch stream: %v", err)
+	}
+	if first, err := st.Recv(); err != nil || first.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
+		t.Fatalf("Watch without a token = %v, %v; want SERVING", first.GetStatus(), err)
+	}
+}
+
 // streamChain also wraps the framework's own streaming methods, of which grpc.health.v1.Health/Watch is the only one
 // real operations use. Under the default chain it must keep working and still push NOT_SERVING on Stop; this guards
 // "plugging streaming RPCs into the middleware chain does not break the framework's own services". The health check
 // itself is built into kratos; its semantics are not tested here, only that the chain does not break it.
 func TestGRPCStreamKeepsBuiltinHealthWorking(t *testing.T) {
 	chain := mw.Default(nil)
-	srv, err := api.NewGRPCServer(&conf.Server_GRPC{Addr: "127.0.0.1:0"}, func(*kgrpc.Server) {}, chain)
+	srv, err := api.NewGRPCServer(grpcConfig(&conf.Server_GRPC{Addr: "127.0.0.1:0"}), "", func(*kgrpc.Server) {}, chain)
 	if err != nil {
 		t.Fatalf("NewGRPCServer: %v", err)
 	}
@@ -1011,7 +1081,7 @@ func TestGRPCStreamKeepsBuiltinHealthWorking(t *testing.T) {
 // startProtoEchoServer starts a NewHTTPServer and registers a native handler that echoes the request's protocol version.
 func startProtoEchoServer(t *testing.T) string {
 	t.Helper()
-	srv, err := api.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"}, func(s *khttp.Server) {
+	srv, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "", func(s *khttp.Server) {
 		s.HandleFunc("/proto", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, r.Proto)
 		})
@@ -1059,5 +1129,29 @@ func TestNewHTTPServer_HTTP1Unaffected(t *testing.T) {
 	url := startProtoEchoServer(t)
 	if got := getProto(t, &http.Client{}, url); got != "HTTP/1.1" {
 		t.Fatalf("http/1.1 client proto = %q, want HTTP/1.1", got)
+	}
+}
+
+// httpConfig wraps one HTTP server section as server.http.default of a config, the shape NewHTTPServer reads.
+func httpConfig(c *conf.Server_HTTP) *kconfig.Config {
+	return &kconfig.Config{Config: &conf.Config{Server: &conf.Server{Http: map[string]*conf.Server_HTTP{"default": c}}}}
+}
+
+// grpcConfig wraps one gRPC server section as server.grpc.default of a config, the shape NewGRPCServer reads.
+func grpcConfig(c *conf.Server_GRPC) *kconfig.Config {
+	return &kconfig.Config{Config: &conf.Config{Server: &conf.Server{Grpc: map[string]*conf.Server_GRPC{"default": c}}}}
+}
+
+// A server is built from its section by name; a missing section, a config with no server block included, is a rule
+// error naming the key rather than a nil dereference.
+func TestNewServerMissingSectionNamesTheKey(t *testing.T) {
+	noServer := &kconfig.Config{Config: &conf.Config{}}
+	_, err := api.NewHTTPServer(noServer, "public", func(*khttp.Server) {}, mw.Default(nil))
+	if err == nil || !strings.Contains(err.Error(), "keel/api.http-config-missing") || !strings.Contains(err.Error(), "server.http.public") {
+		t.Errorf("NewHTTPServer error = %v, want api.http-config-missing naming server.http.public", err)
+	}
+	_, err = api.NewGRPCServer(noServer, "", func(*kgrpc.Server) {}, mw.Default(nil))
+	if err == nil || !strings.Contains(err.Error(), "keel/api.grpc-config-missing") || !strings.Contains(err.Error(), "server.grpc.default") {
+		t.Errorf("NewGRPCServer error = %v, want api.grpc-config-missing naming server.grpc.default", err)
 	}
 }

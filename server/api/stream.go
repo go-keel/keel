@@ -1,7 +1,7 @@
 package api
 
-// Tools for raw routes (plain http.Handler, bypassing the middleware chain):
-// SSE / file download / WebSocket. Register them through StreamContext.
+// Tools for raw routes (plain http.Handler, bypassing most of the middleware chain):
+// SSE / file download / WebSocket. Register them through RawContext.
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-kratos/kratos/v3/middleware"
 	"github.com/gorilla/websocket"
 
 	"github.com/go-keel/keel/internal/errs"
@@ -23,7 +24,7 @@ import (
 // webhook signature checks: the signature itself is the credential, so RequireLogin/Anonymous would be redundant).
 // **Routes mounted from here skip Keel's authentication check**: this is an explicitly declared escape hatch, not a
 // third way of "forgetting to wrap"; framework-managed authentication always goes through RequireLogin() / Anonymous().
-func (sc *StreamContext) Server() *HTTPServer { return sc.server }
+func (sc *RawContext) Server() *HTTPServer { return sc.server }
 
 // Filter mounts a filter that runs before routing and applies to every request on this server: contract endpoints,
 // raw routes and the framework's liveness check path included, and requests it does not handle must be passed to
@@ -39,9 +40,9 @@ func (sc *StreamContext) Server() *HTTPServer { return sc.server }
 // **This path loses every protection of the middleware chain**: authentication, logging, tracing, panic recovery and
 // error mapping have not run yet, and responses the filter writes itself skip sentinel's error mapping. Multiple
 // calls nest from outside in, in call order; a nil f records a construction-time error.
-func (sc *StreamContext) Filter(f func(http.Handler) http.Handler) {
+func (sc *RawContext) Filter(f func(http.Handler) http.Handler) {
 	if f == nil {
-		sc.err = errors.Join(sc.err, errs.Rules.New("api.stream-filter-nil", "StreamContext.Filter was called with a nil filter", "pass a non-nil func(http.Handler) http.Handler, or drop the Filter call"))
+		sc.err = errors.Join(sc.err, errs.Rules.New("api.stream-filter-nil", "RawContext.Filter was called with a nil filter", "pass a non-nil func(http.Handler) http.Handler, or drop the Filter call"))
 		return
 	}
 	sc.filters = append(sc.filters, f)
@@ -49,57 +50,79 @@ func (sc *StreamContext) Filter(f func(http.Handler) http.Handler) {
 
 // RequireLogin returns a registration entry: its Handle/HandleFunc/HandlePrefix require a valid credential on the
 // request; a missing or invalid one writes, via khttp.DefaultErrorEncoder, the same structured error as contract
-// endpoints (also distinguishing "missing credential" from "invalid credential").
+// endpoints (also distinguishing "missing credential" from "invalid credential"). Like Anonymous, the handler also
+// runs inside the server chain's tracing, metadata and locale links (see contextLinks).
 //
 // Calling it when the server has no authentication is itself a config error (no verifier to check with, yet the
 // route declares "login required"): it records a construction-time error, returned by NewHTTPServer once all
-// streamRegister callbacks have run; the returned entry degrades to pass-through only to avoid a nil dereference,
+// rawRegister callbacks have run; the returned entry degrades to pass-through only to avoid a nil dereference,
 // which does not mean requests will be correctly rejected.
-func (sc *StreamContext) RequireLogin() *StreamRoute {
+func (sc *RawContext) RequireLogin() *RawRoute {
 	wrap := sc.requireLogin
 	if wrap == nil {
-		sc.err = errors.Join(sc.err, errs.Rules.New("api.require-login-without-auth", "a raw route uses StreamContext.RequireLogin but this server has no auth configured", "enable auth in this server's auth section of the config, or register the route through Anonymous"))
+		sc.err = errors.Join(sc.err, errs.Rules.New("api.require-login-without-auth", "a raw route uses RawContext.RequireLogin but this server has no auth configured", "enable auth in this server's auth section of the config, or register the route through Anonymous"))
 		wrap = func(h http.Handler) http.Handler { return h }
 	}
-	return &StreamRoute{sc: sc, wrap: wrap}
+	return &RawRoute{sc: sc, wrap: wrap}
 }
 
 // Anonymous returns a registration entry: its Handle/HandleFunc/HandlePrefix require no credential (missing or
 // invalid both pass), but a valid credential on the request is still parsed and the identity written (available via
 // auth.FromContext in the handler), consistent with the contract endpoints' anonymous allow-list.
 //
-// Calling it when the server has no authentication is not an error (anonymous routes need no verifier); the entry
-// degrades to pass-through.
-func (sc *StreamContext) Anonymous() *StreamRoute {
+// Calling it when the server has no authentication is not an error (anonymous routes need no verifier); the entry then
+// runs only the context links (see contextLinks).
+func (sc *RawContext) Anonymous() *RawRoute {
 	wrap := sc.anonymous
 	if wrap == nil {
 		wrap = func(h http.Handler) http.Handler { return h }
 	}
-	return &StreamRoute{sc: sc, wrap: wrap}
+	return &RawRoute{sc: sc, wrap: wrap}
 }
 
-// StreamRoute is the registration entry behind RequireLogin()/Anonymous(); its method set has the same shape as the
+// contextLinks runs a server chain's tracing, metadata and locale links around a raw route registered through
+// RequireLogin or Anonymous, outside the authentication wrapper: the handler gets the span, the propagated x-keel-*
+// metadata (also sent on its outgoing calls) and the localizer a contract endpoint gets, set up by the same
+// middleware, so a service's changes to those slots apply to both. Kratos puts the transport in the context of every
+// route, which these links read. The links see no error from an http.Handler, so the span does not record the
+// response status.
+func contextLinks(links []middleware.Middleware) func(http.Handler) http.Handler {
+	if len(links) == 0 {
+		return func(h http.Handler) http.Handler { return h }
+	}
+	run := middleware.Chain(links...)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = run(func(ctx context.Context, _ any) (any, error) {
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return nil, nil
+			})(r.Context(), nil)
+		})
+	}
+}
+
+// RawRoute is the registration entry behind RequireLogin()/Anonymous(); its method set has the same shape as the
 // corresponding methods of *HTTPServer, with the authentication wrapper applied automatically.
-type StreamRoute struct {
-	sc   *StreamContext
+type RawRoute struct {
+	sc   *RawContext
 	wrap func(http.Handler) http.Handler
 }
 
-func (r *StreamRoute) Handle(path string, h http.Handler) {
+func (r *RawRoute) Handle(path string, h http.Handler) {
 	if r.reserved(path) {
 		return
 	}
 	r.sc.server.Handle(path, r.wrap(h))
 }
 
-func (r *StreamRoute) HandleFunc(path string, h http.HandlerFunc) {
+func (r *RawRoute) HandleFunc(path string, h http.HandlerFunc) {
 	if r.reserved(path) {
 		return
 	}
 	r.sc.server.HandleFunc(path, r.wrap(h).ServeHTTP)
 }
 
-func (r *StreamRoute) HandlePrefix(prefix string, h http.Handler) {
+func (r *RawRoute) HandlePrefix(prefix string, h http.Handler) {
 	r.sc.server.HandlePrefix(prefix, r.wrap(h))
 }
 
@@ -107,7 +130,7 @@ func (r *StreamRoute) HandlePrefix(prefix string, h http.Handler) {
 // silently shadowed by the framework's earlier one. It records a construction-time error, the same exit as
 // RequireLogin without authentication. Duplicates among contract endpoints are checked by checkHealthConflict; routes
 // mounted directly through the Server() escape hatch cannot be checked.
-func (r *StreamRoute) reserved(path string) bool {
+func (r *RawRoute) reserved(path string) bool {
 	if path != HealthPath {
 		return false
 	}
@@ -247,7 +270,7 @@ type WSOptions struct {
 }
 
 // WebSocketHandler adapts a WebSocket session function into a raw http.HandlerFunc
-// (it bypasses the middleware chain; register it through StreamContext.RequireLogin() or StreamContext.Anonymous() so
+// (it bypasses most of the middleware chain; register it through RawContext.RequireLogin() or RawContext.Anonymous() so
 // authentication applies).
 //
 // Contract bidirectional streams should prefer proto bidi-stream RPCs (kratos-generated stubs map them to WebSocket

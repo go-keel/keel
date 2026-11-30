@@ -412,18 +412,18 @@ Fix: pass a non-nil sentinel error, handler, message and build function, or drop
 
 ## api.http-config-missing
 
-`api.NewHTTPServer` was given a nil config, usually because `server.http.<name>` was read with a name that has no
-section.
+`api.NewHTTPServer` was given the name of a `server.http.<name>` section the config does not have (or the config has no
+`server` block at all).
 
-Fix: add the section under `server.http` in the config, or pass the name that exists. See
+Fix: add the section under `server.http` in the config, or pass the name of a section that exists. See
 [the HTTP server](http.md).
 
 ## api.grpc-config-missing
 
-`api.NewGRPCServer` was given a nil config, usually because `server.grpc.<name>` was read with a name that has no
-section.
+`api.NewGRPCServer` was given the name of a `server.grpc.<name>` section the config does not have (or the config has no
+`server` block at all).
 
-Fix: add the section under `server.grpc` in the config, or pass the name that exists. See
+Fix: add the section under `server.grpc` in the config, or pass the name of a section that exists. See
 [the gRPC server](grpc.md).
 
 ## api.auth-algorithm
@@ -444,13 +444,13 @@ Fix: write each entry as an IP address or a masked CIDR range without a zone, su
 
 ## api.stream-filter-nil
 
-`StreamContext.Filter` was called with a nil filter.
+`RawContext.Filter` was called with a nil filter.
 
 Fix: pass a non-nil `func(http.Handler) http.Handler`, or drop the call. See [the HTTP server](http.md).
 
 ## api.require-login-without-auth
 
-A raw route was registered through `StreamContext.RequireLogin` on a server that has no auth configured. There is no
+A raw route was registered through `RawContext.RequireLogin` on a server that has no auth configured. There is no
 verifier to check the credential, so the route would be open while declaring that it requires login.
 
 Fix: enable auth in that server's config, or register the route through `Anonymous`. See

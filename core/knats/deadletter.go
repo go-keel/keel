@@ -105,9 +105,6 @@ func ReplayDeadLetter(ctx context.Context, js jetstream.JetStream, seq uint64) e
 	return err
 }
 
-// errEmptyAdvisory is a dead letter with no body; pkg/json would decode it as an empty advisory without error.
-var errEmptyAdvisory = errors.New("empty data")
-
 func parseDeadLetter(m *jetstream.RawStreamMsg) (DeadLetter, error) {
 	var a struct {
 		Stream     string `json:"stream"`
@@ -116,11 +113,7 @@ func parseDeadLetter(m *jetstream.RawStreamMsg) (DeadLetter, error) {
 		Deliveries uint64 `json:"deliveries"`
 		Reason     string `json:"reason"`
 	}
-	err := errEmptyAdvisory
-	if len(m.Data) > 0 {
-		err = json.UnmarshalBytes(m.Data, &a)
-	}
-	if err != nil {
+	if err := json.UnmarshalBytes(m.Data, &a); err != nil {
 		return DeadLetter{}, fmt.Errorf("knats: dead letter %d is not an advisory: %w", m.Sequence, err)
 	}
 	return DeadLetter{Seq: m.Sequence, Time: m.Time, Stream: a.Stream, Consumer: a.Consumer, StreamSeq: a.StreamSeq,

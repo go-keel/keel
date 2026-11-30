@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/go-keel/keel/conf"
+	"github.com/go-keel/keel/core/kconfig"
 	"github.com/go-keel/keel/core/khttpclient"
 	"github.com/go-keel/keel/mw"
 	"github.com/go-keel/keel/server/api"
@@ -121,7 +122,7 @@ func TestNew_H2C(t *testing.T) {
 // its Version field; /conflict returns a business error.
 func startKeelServer(t *testing.T) string {
 	t.Helper()
-	srv, err := api.NewHTTPServer(&conf.Server_HTTP{Addr: "127.0.0.1:0"}, func(s *khttp.Server) {
+	srv, err := api.NewHTTPServer(httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"}), "", func(s *khttp.Server) {
 		s.Route("/").GET("/app", func(ctx khttp.Context) error {
 			khttp.SetOperation(ctx, "/test/GetApp")
 			h := ctx.Middleware(func(context.Context, any) (any, error) {
@@ -280,4 +281,9 @@ func TestNew_NoGlobalProviderSkipsPropagation(t *testing.T) {
 	if got, _ := traceparent.Load().(string); got != "" {
 		t.Errorf("the default global (no provider) should not inject traceparent, got %q", got)
 	}
+}
+
+// httpConfig wraps one HTTP server section as server.http.default of a config, the shape NewHTTPServer reads.
+func httpConfig(c *conf.Server_HTTP) *kconfig.Config {
+	return &kconfig.Config{Config: &conf.Config{Server: &conf.Server{Http: map[string]*conf.Server_HTTP{"default": c}}}}
 }

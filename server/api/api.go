@@ -26,8 +26,9 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/go-keel/keel"
-	"github.com/go-keel/keel/conf"
+	"github.com/go-keel/keel/core/kconfig"
 	"github.com/go-keel/keel/internal/authslot"
+	"github.com/go-keel/keel/internal/chainlinks"
 	"github.com/go-keel/keel/internal/clientip"
 	"github.com/go-keel/keel/internal/errs"
 	"github.com/go-keel/keel/mw"
@@ -40,7 +41,7 @@ import (
 )
 
 // HTTPServer is an alias of the kratos HTTP server, not a new type: it is a struct, and defining a new type would
-// lose all its methods such as Handle/HandleFunc/HandlePrefix/WalkRoute, which StreamContext and the register
+// lose all its methods such as Handle/HandleFunc/HandlePrefix/WalkRoute, which RawContext and the register
 // callbacks need.
 type HTTPServer = khttp.Server
 
@@ -50,21 +51,27 @@ type GRPCServer = kgrpc.Server
 type GRPCServerRegister func(server *GRPCServer)
 type HTTPServerRegister func(server *HTTPServer)
 
-// NewHTTPServer creates an HTTP server from the given config and middleware Chain.
-// Authentication is built only once from cfg.GetAuth() and used both in the chain's auth slot (contract endpoints)
-// and in raw routes registered by streamRegister (via StreamContext.RequireLogin/Anonymous); the two paths share one
-// verifier and behave identically case by case. streamRegister is optional; use it
-// to register SSE/download handlers on the same server.
+// NewHTTPServer creates an HTTP server from the server.http.<name> config section (an empty name means "default") and
+// the middleware Chain. A missing section is a rule error naming the key, the same shape as keel.NewServiceClient and
+// kdb.NewNamedDB. Authentication is built only once from the section's auth and used both in the chain's auth slot
+// (contract endpoints) and in raw routes registered by rawRegister (via RawContext.RequireLogin/Anonymous); the two
+// paths share one verifier and behave identically case by case. rawRegister is optional; use it to register
+// SSE/download handlers on the same server.
 func NewHTTPServer(
-	cfg *conf.Server_HTTP,
+	config *kconfig.Config,
+	name string,
 	register HTTPServerRegister,
 	chain *mw.Chain,
-	streamRegister ...StreamRegister,
+	rawRegister ...RawRegister,
 ) (keel.Server, error) {
-	// A wrong config section name (cfg.Server.Http["xxx"] does not exist) yields nil; values such as addr are
-	// checked by the rules on conf.proto when config loads.
+	if name == "" {
+		name = "default"
+	}
+	// Values such as addr are checked by the rules on conf.proto when config loads; only the section's presence is
+	// checked here.
+	cfg := config.GetServer().GetHttp()[name]
 	if cfg == nil {
-		return nil, errs.Rules.New("api.http-config-missing", "NewHTTPServer was given a nil config, usually because server.http.<name> has no section with that name", "add the section under server.http in the config, or pass the name that exists")
+		return nil, errs.Rules.New("api.http-config-missing", fmt.Sprintf("NewHTTPServer found no config section server.http.%s", name), fmt.Sprintf("add `server: {http: {%s: {addr: ...}}}` to the config or pass the name of a section that exists", name))
 	}
 
 	built, err := internalauth.Build(cfg.GetAuth())
@@ -85,7 +92,7 @@ func NewHTTPServer(
 	// The client IP is computed with this server's client_ip config before routing and put in the request context;
 	// the metadata slot reads it and writes x-keel-remote-address. It is not a middleware on the chain: the base chain
 	// is reused by several servers and cannot tell which port a request came from, so per-port trusted lists could
-	// not be told apart. It must wrap the filters mounted via StreamContext.Filter, so it is installed after all
+	// not be told apart. It must wrap the filters mounted via RawContext.Filter, so it is installed after all
 	// callbacks have run; see the end.
 	resolver, err := clientip.New(cfg.GetClientIp())
 	if err != nil {
@@ -124,13 +131,14 @@ func NewHTTPServer(
 	})
 
 	var filters []func(http.Handler) http.Handler
-	if len(streamRegister) > 0 {
-		sc := &StreamContext{server: srv}
+	if len(rawRegister) > 0 {
+		links := contextLinks(chainlinks.Pick(chain, mw.SlotTracing, mw.SlotMetadata, mw.SlotLocale))
+		sc := &RawContext{server: srv, anonymous: links}
 		if built != nil {
-			sc.requireLogin = built.RequireLogin
-			sc.anonymous = built.Anonymous
+			sc.requireLogin = func(h http.Handler) http.Handler { return links(built.RequireLogin(h)) }
+			sc.anonymous = func(h http.Handler) http.Handler { return links(built.Anonymous(h)) }
 		}
-		for _, fn := range streamRegister {
+		for _, fn := range rawRegister {
 			if fn != nil {
 				fn(sc)
 			}
@@ -141,7 +149,7 @@ func NewHTTPServer(
 		filters = sc.filters
 	}
 
-	// The order is fixed: compute client IP → filters mounted via StreamContext.Filter (first mounted is outermost) → routing.
+	// The order is fixed: compute client IP → filters mounted via RawContext.Filter (first mounted is outermost) → routing.
 	// The client IP step must run first, otherwise GetRemoteIP in those filters cannot get the value computed with this port's config.
 	h := srv.Handler
 	for i := len(filters) - 1; i >= 0; i-- {
@@ -156,16 +164,22 @@ func NewHTTPServer(
 	return srv, nil
 }
 
-// NewGRPCServer creates a gRPC server from the given config and middleware Chain.
-// Authentication is built only once from cfg.GetAuth() and filled into the chain's auth slot; unary and streaming
+// NewGRPCServer creates a gRPC server from the server.grpc.<name> config section (an empty name means "default") and
+// the middleware Chain; a missing section is a rule error naming the key. Authentication is built only once from the
+// section's auth and filled into the chain's auth slot; unary and streaming
 // (at stream establishment) share the same chain, see streamChain.
 func NewGRPCServer(
-	cfg *conf.Server_GRPC,
+	config *kconfig.Config,
+	name string,
 	register GRPCServerRegister,
 	chain *mw.Chain,
 ) (keel.Server, error) {
+	if name == "" {
+		name = "default"
+	}
+	cfg := config.GetServer().GetGrpc()[name]
 	if cfg == nil {
-		return nil, errs.Rules.New("api.grpc-config-missing", "NewGRPCServer was given a nil config, usually because server.grpc.<name> has no section with that name", "add the section under server.grpc in the config, or pass the name that exists")
+		return nil, errs.Rules.New("api.grpc-config-missing", fmt.Sprintf("NewGRPCServer found no config section server.grpc.%s", name), fmt.Sprintf("add `server: {grpc: {%s: {addr: ...}}}` to the config or pass the name of a section that exists", name))
 	}
 
 	built, err := internalauth.Build(cfg.GetAuth())
@@ -228,22 +242,23 @@ type ctxStream struct {
 
 func (s ctxStream) Context() context.Context { return s.ctx }
 
-// StreamRegister is called after proto handlers are registered. Use sc to
+// RawRegister is called after proto handlers are registered. Use sc to
 // register SSE/download/log-stream handlers on the same HTTP server.
-type StreamRegister func(sc *StreamContext)
+type RawRegister func(sc *RawContext)
 
-// StreamContext gives raw routes (http.Handlers that bypass the middleware chain) the server handle and the
+// RawContext gives raw routes (http.Handlers that bypass most of the middleware chain) the server handle and the
 // authentication entries. There are two registration entries to choose from, RequireLogin() or Anonymous() (see
 // stream.go), and no way to stay undeclared: forgetting the declaration means no method can be picked at compile
 // time, rather than silently allowing anonymous access at run time.
-type StreamContext struct {
+type RawContext struct {
 	server *HTTPServer
-	// requireLogin / anonymous being nil means the server has no authentication; then RequireLogin() records a
-	// construction-time error (login declared but nothing to authenticate with), and Anonymous() degrades to pass-through.
+	// requireLogin and anonymous wrap a raw route in the chain's context links (contextLinks) and, when the server has
+	// authentication, the authentication wrapper. requireLogin being nil means the server has no authentication;
+	// then RequireLogin() records a construction-time error (login declared but nothing to authenticate with).
 	requireLogin func(http.Handler) http.Handler
 	anonymous    func(http.Handler) http.Handler
 	// err accumulates errors from RequireLogin() being called without authentication config; NewHTTPServer returns
-	// it once after running all streamRegister callbacks, the same rule as mw.Chain.Err(): startup errors have only
+	// it once after running all rawRegister callbacks, the same rule as mw.Chain.Err(): startup errors have only
 	// one exit.
 	err error
 	// filters are the pre-routing filters mounted by Filter(), nested from outside in, in mount order.

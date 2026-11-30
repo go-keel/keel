@@ -40,7 +40,10 @@ func TestEnqueueAndRun(t *testing.T) {
 	task := kasynq.NewTaskType[ping]("it:ping:" + time.Now().Format("150405.000000"))
 	got := make(chan int, 1)
 	w, err := kasynq.NewWorkerServer(asynqConfig(), rdb, func(r kasynq.HandlerRegistrar) {
-		task.Handle(r, func(ctx context.Context, p ping) error { got <- p.N; return nil })
+		task.Handle(r, func(ctx context.Context, p ping, _ kasynq.DeliveryInfo) kasynq.HandlerResult {
+			got <- p.N
+			return kasynq.OK()
+		})
 	})
 	if err != nil {
 		t.Fatal(err)

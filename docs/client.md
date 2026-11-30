@@ -35,11 +35,10 @@ func NewNoteClient(cfg *kconfig.Config) (notesv1.NoteServiceClient, func(), erro
 
 The cleanup closes the connection; register it in `di.go` like any other cleanup ([assembly](assembly.md)).
 
-The client is for calls inside the service network, to a gRPC server without auth. Kratos keeps gRPC's client-side
-health checking on, and its `Health/Watch` stream carries no token; a server with auth rejects it, so the backend
-counts as unhealthy and every call fails as unavailable. Call such a server through a second gRPC server of it that
-has no auth, or over HTTP. Inject the
-client into the repo that calls the service and use it as a normal gRPC client.
+The client is for calls inside the service network. Kratos keeps gRPC's client-side health checking on; its
+`Health/Watch` stream carries no token, and a Keel server answers it without one, so a server with auth works too
+once the chain sends a token (below). Inject the client into the repo that calls the service and use it as a normal
+gRPC client.
 
 ## The client chain
 

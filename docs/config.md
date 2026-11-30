@@ -187,8 +187,8 @@ client:
 How `client_ip` is used and why loopback is the default: [metadata](metadata.md).
 
 `server.http` and `server.grpc` are maps, so one process can listen on several addresses (an external `public`, an
-internal `admin`), each with its own `auth`. Pick one by key when assembling, such as
-`cfg.Server.Http["admin"]`.
+internal `admin`), each with its own `auth`. Pick one by name when assembling: `api.NewHTTPServer(cfg, "admin", ...)`;
+a missing section is a startup error naming the key.
 
 Constructors receive the framework config through assembly and read its fields directly
 (`cfg.App.GetName()`, `cfg.Nats["default"].GetUrl()`).

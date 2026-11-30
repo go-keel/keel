@@ -83,9 +83,6 @@ func (e *contractError) Unwrap() error { return e.err }
 // run, and the log has no status code.
 func skipUnmarshal([]byte, any) error { return nil }
 
-// errEmptyBody is a 2xx JSON response with no body: the caller asked for a result and got none.
-var errEmptyBody = errors.New("empty body")
-
 // decodeResult decodes a 2xx JSON response into the SetResult target and reports a contractError on failure. It only
 // looks at JSON: text + SetResult is already rejected in checkResponseType; 204 is not decoded, consistent with
 // resty. Plain structs go through pkg/json; ProtoResult goes to protojson through protoResult.
@@ -94,11 +91,7 @@ func decodeResult(_ *resty.Client, resp *resty.Response) error {
 		!resty.IsJSONType(resp.Header().Get("Content-Type")) {
 		return nil
 	}
-	err := errEmptyBody
-	if len(resp.Body()) > 0 {
-		err = json.UnmarshalBytes(resp.Body(), resp.Request.Result)
-	}
-	if err != nil {
+	if err := json.UnmarshalBytes(resp.Body(), resp.Request.Result); err != nil {
 		if errors.Is(err, errNilProtoTarget) {
 			return err
 		}

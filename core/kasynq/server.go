@@ -25,7 +25,7 @@ type WorkerSetup func(r HandlerRegistrar)
 type HandlerRegistrar interface {
 	// HandleFunc is the bytes-level registration entry point: the payload is passed to fn as is, without decoding.
 	// Ordinary business code uses TaskType.Handle (which goes through it); this one is for custom encodings.
-	HandleFunc(taskType string, fn func(ctx context.Context, payload []byte) error)
+	HandleFunc(taskType string, fn func(ctx context.Context, payload []byte, d DeliveryInfo) HandlerResult)
 }
 
 // WorkerServer is an asynq-backed async task consumer that implements transport.Server.
@@ -80,9 +80,10 @@ func NewNamedWorkerServer(c *kconfig.Config, rdb redis.UniversalClient, name str
 // own middleware.
 //
 // **Handlers registered here are still protected by kasynq's middleware**: asynq applies mux.mws only at dispatch
-// (ServeMux.Handler), so the otel span and panic recovery still take effect. The only difference from HandleFunc is
-// the signature: the handler gets an *asynq.Task rather than the payload bytes, and duplicate registration errors come
-// from asynq itself.
+// (ServeMux.Handler), so the otel span and panic recovery still take effect. The difference from HandleFunc is the
+// signature: the handler gets an *asynq.Task rather than the payload bytes and returns asynq's error (an error joined
+// with asynq.SkipRetry is archived at once) rather than a HandlerResult, and duplicate registration errors come from
+// asynq itself.
 func (w *WorkerServer) Mux() *asynq.ServeMux { return w.mux }
 
 // Server returns the underlying asynq Server, so users can call native capabilities kasynq does not wrap.
@@ -126,14 +127,14 @@ func (w *WorkerServer) Stop(ctx context.Context) error {
 // ServeMux.Handle panics on these. The panic is recovered into an error recorded on w.err and returned at once by
 // NewNamedWorkerServer after setup runs, the same shape as the other three registrations (raw routes, event
 // subscriptions, cron): no panic, nothing silent.
-func (w *WorkerServer) HandleFunc(taskType string, fn func(ctx context.Context, payload []byte) error) {
+func (w *WorkerServer) HandleFunc(taskType string, fn func(ctx context.Context, payload []byte, d DeliveryInfo) HandlerResult) {
 	defer func() {
 		if r := recover(); r != nil {
 			w.err = errors.Join(w.err, errs.Rules.New("kasynq.register-failed", fmt.Sprintf("registering task handler %q failed: %v", taskType, r), "give each handler a non-empty task type and register each type once"))
 		}
 	}()
 	w.mux.HandleFunc(taskType, func(ctx context.Context, t *asynq.Task) error {
-		return fn(ctx, t.Payload())
+		return fn(ctx, t.Payload(), deliveryInfo(ctx)).asynqError()
 	})
 }
 

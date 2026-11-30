@@ -78,8 +78,8 @@ unary and streaming alike.
 _Avoid_: class 1, ordinary endpoint
 
 **Raw route**:
-A route that bypasses the middleware chain, where a handler deals with the HTTP request directly (downloads,
-free-form push, callbacks).
+A route that bypasses the middleware chain (apart from its tracing, metadata and locale links), where a handler deals
+with the HTTP request directly (downloads, free-form push, callbacks). Registered through `api.RawRegister`.
 _Avoid_: class 2, raw address, raw handler
 
 **Decimal string**:

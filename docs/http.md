@@ -12,17 +12,14 @@ Each server reads one named section of `server.http` (a map: `default`, `public`
 `addr`, `timeout`, `auth` and `client_ip`. Give every server its own chain from `mw.Default`.
 
 ```go
-httpCfg := cfg.GetServer().GetHttp()["public"]
-
 chain := mw.Default(cfg)
 mw.WithLocale(chain, bundle)
 mw.WithSentinel(chain, noteErrors)
 
-httpSrv, err := api.NewHTTPServer(
-	httpCfg,
-	server.RegisterHTTP(noteSvc),     // contract endpoints: the proto services
+httpSrv, err := api.NewHTTPServer(cfg, "public", // the server.http.public section; "" means "default"
+	server.NewHTTPServerRegister(noteSvc), // contract endpoints: the proto services
 	chain,
-	server.RegisterStreams(noteFeed), // raw routes (optional)
+	server.NewRawRegister(noteFeed), // raw routes (optional)
 )
 if err != nil {
 	return err
@@ -31,7 +28,7 @@ app, err := keel.NewApp(cfg, httpSrv, grpcSrv)
 ```
 
 ```go
-func RegisterHTTP(notes *service.NoteService) api.HTTPServerRegister {
+func NewHTTPServerRegister(notes *service.NoteService) api.HTTPServerRegister {
 	return func(srv *api.HTTPServer) {
 		notesv1.RegisterNoteServiceHTTPServer(srv, notes)
 	}
@@ -74,8 +71,8 @@ middleware chain (auth, validate, logging, tracing, sentinel).
 | 1c bidirectional stream (WebSocket) | bidi-streaming RPC | protojson per frame |
 | 1d binary response | unary RPC returning `google.api.HttpBody` | raw bytes and `content_type` |
 
-**Raw routes** are plain `http.Handler`s registered through the stream register. They skip the middleware chain and
-own their encoding.
+**Raw routes** are plain `http.Handler`s registered through the raw register. They skip the middleware chain, apart
+from its tracing, metadata and locale links, and own their encoding.
 
 | Case | Tool |
 |---|---|
@@ -217,7 +214,7 @@ watches the process instead.
 
 ## Raw routes
 
-Register raw routes with a `StreamRegister` passed as the last arguments of `NewHTTPServer`. Every registration
+Register raw routes with a `RawRegister` passed as the last arguments of `NewHTTPServer`. Every registration
 declares its authentication: `sc.RequireLogin()` (a valid credential is required) or `sc.Anonymous()` (no credential
 required; a valid one is still recorded). There is no undeclared form, so a missing declaration is a compile error
 rather than a route silently open to anonymous callers.
@@ -229,6 +226,11 @@ rather than a route silently open to anonymous callers.
   one. On success the claims are in the request context (`auth.FromContext(r.Context())`).
 - On a server without auth, `Anonymous()` passes everything through and `RequireLogin()` fails startup
   (`api.require-login-without-auth`): with no verifier, the declaration cannot hold.
+- Routes registered through `RequireLogin()` or `Anonymous()` run inside the server chain's tracing, metadata and locale
+  links, the same middleware a contract endpoint gets: the handler can translate with `locale.Localize`, read the
+  propagated `x-keel-*` metadata, and its outgoing calls carry them on. The span does not record the response status,
+  since an `http.Handler` returns no error. The rest of the chain (logging, validation, sentinel) does not run.
+  Routes on `sc.Server()` get none of this.
 - Raw routes are registered after the proto routes, so on a path a contract endpoint already uses, the contract
   endpoint wins and the raw route never runs. Give raw routes paths no contract endpoint uses.
 - `Handle` / `HandleFunc` / `HandlePrefix` use the server's own router, and Keel gives no accessor for `{id}` path
@@ -239,8 +241,8 @@ rather than a route silently open to anonymous callers.
 ### 2a: free-form SSE
 
 ```go
-func RegisterStreams(feed *biz.NoteFeed) api.StreamRegister {
-	return func(sc *api.StreamContext) {
+func NewRawRegister(feed *biz.NoteFeed) api.RawRegister {
+	return func(sc *api.RawContext) {
 		sc.RequireLogin().HandleFunc("/v1/notes/events", api.SSEHandler(func(ctx context.Context, w *api.SSEWriter) error {
 			sub, err := feed.Subscribe(ctx)
 			if err != nil {

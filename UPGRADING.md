@@ -10,6 +10,46 @@ to apply**. The core module is versioned with tags; optional modules (`core/kdb/
 `core/kasynq`, `core/knats`, `core/khttpclient`) follow the core's commit with pseudo-versions: after upgrading the
 core, fetch each optional module you use again at the new tag's commit (`docs/quickstart.md`, "Add the dependency").
 
+## v0.3.0
+
+### Task handlers return a `HandlerResult`; empty JSON is an error; servers are built from a section name; raw-route types are renamed
+
+**What changed:**
+- `kasynq` task handlers take a `kasynq.DeliveryInfo` and return a `kasynq.HandlerResult`, built with `kasynq.OK()`,
+  `kasynq.RetryLater(err)` or `kasynq.Failed(err)`, the same three results as `knats`: `TaskType.Handle(r, fn)` with
+  `fn func(ctx, p T, d kasynq.DeliveryInfo) kasynq.HandlerResult`, and `HandlerRegistrar.HandleFunc(name,
+  func(ctx, payload []byte, d kasynq.DeliveryInfo) kasynq.HandlerResult)`. `Failed` archives the task at once.
+- `pkg/json` behaves like `encoding/json` for empty input: it is an error, no longer a nil error that leaves the target
+  unchanged. An empty event body is therefore `Failed` before the handler runs, like an empty task payload.
+- `api.NewHTTPServer(cfg, name, register, chain, raw...)` and `api.NewGRPCServer(cfg, name, register, chain)` take the
+  `*kconfig.Config` and the section name (`""` means `default`) instead of the section; a missing section returns
+  `api.http-config-missing` / `api.grpc-config-missing` naming the key.
+- `api.StreamRegister`, `api.StreamContext` and `api.StreamRoute` are renamed `api.RawRegister`, `api.RawContext` and
+  `api.RawRoute`.
+- Raw routes registered through `RequireLogin()` or `Anonymous()` run inside the server chain's tracing, metadata and
+  locale links: `locale.Localize` translates there and outgoing calls carry the `x-keel-*` metadata.
+- The gRPC health service (`grpc.health.v1.Health`) answers without a credential on a server with auth, so
+  `keel.NewServiceClient` can call such a server.
+
+**Why:** a task handler could only return an error, so a task that would never succeed was retried until `MaxRetry`;
+`pkg/json`'s one extra rule was undone by most of its callers and let an empty event through as the zero value; a
+server section read with `cfg.Server.Http[name]` dereferenced nil when the config had no `server` block; "stream"
+named the raw routes and also the streaming RPCs; raw routes lost translation, metadata and tracing; and Keel's own
+client could not reach a Keel server with auth.
+
+**How to apply:**
+1. In every task handler, add the `d kasynq.DeliveryInfo` parameter and return `kasynq.OK()` instead of `nil`,
+   `kasynq.RetryLater(err)` instead of `err`, and `kasynq.Failed(err)` where retrying cannot help (an error you joined
+   with `asynq.SkipRetry` before). Byte-level `HandleFunc` handlers change the same way. Handler tests compare
+   `res.String()`.
+2. Where your code decodes possibly empty JSON with `pkg/json` and treated empty as "no content", check
+   `len(data) == 0` first.
+3. Replace `api.NewHTTPServer(cfg.Server.Http["x"], ...)` (or `cfg.GetServer().GetHttp()["x"]`) with
+   `api.NewHTTPServer(cfg, "x", ...)`, and likewise for `NewGRPCServer`.
+4. Rename `api.StreamRegister` / `StreamContext` / `StreamRoute` to `api.RawRegister` / `RawContext` / `RawRoute`.
+5. Drop workarounds for raw routes without a localizer or metadata, and second gRPC servers without auth kept only for
+   health checks or for `keel.NewServiceClient`.
+
 ## v0.2.0
 
 ### `locale.Bundle` is gone; `OnLocaled` is replaced by `OnMessage` and `locale.Localize`; validation messages are protovalidate's text

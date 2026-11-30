@@ -13,8 +13,7 @@ func RegisterGRPC(notes *service.NoteService) api.GRPCServerRegister {
 	}
 }
 
-grpcCfg := cfg.GetServer().GetGrpc()["default"]
-grpcSrv, err := api.NewGRPCServer(grpcCfg, server.RegisterGRPC(noteSvc), mw.Default(cfg))
+grpcSrv, err := api.NewGRPCServer(cfg, "default", server.RegisterGRPC(noteSvc), mw.Default(cfg))
 if err != nil {
 	return err
 }
@@ -65,11 +64,9 @@ fatal error, not a returned error.
 The built-in health server is private to Kratos, so per-service status (`SetServingStatus`) has no way out through
 Keel; the built-in status covers "the process is up and serving".
 
-On a server with auth, probes are rejected: `Health/Check` and `Health/Watch` run the chain, and the anonymous
-annotation cannot be added to them because their descriptors live in grpc-go. Choose one: give the probe a token,
-probe the `/health` of an HTTP server in the same process (no chain, no credential, see
-[HTTP](http.md#liveness-every-http-server-has-health)), or expose health on a second gRPC server whose config has no
-auth.
+The health service needs no credential, on a server with auth too: like the HTTP `/health`, it says only whether the
+process serves. So probes work without a token, and so does a client's own health checking, which Kratos keeps on
+and which carries no token.
 
 Server reflection is on, as in Kratos (`grpcurl list` works without proto files). On a server with auth it runs the
 chain like any other call, so listing needs a token.

@@ -23,7 +23,7 @@ import (
 //
 //	var SendReminder = kasynq.NewTaskType[ReminderPayload]("note:send_reminder")
 //	SendReminder.Enqueue(ctx, client, p, kasynq.MaxRetry(3))     // enqueue
-//	SendReminder.Handle(r, func(ctx, p ReminderPayload) error)   // consume
+//	SendReminder.Handle(r, func(ctx, p ReminderPayload, d kasynq.DeliveryInfo) kasynq.HandlerResult) // consume
 //	SendReminder.RegisterCron(r, "0 8 * * *", p)                 // schedule
 //
 // A misspelled task name or a wrong payload type is caught at compile time, and it owns JSON encoding and decoding
@@ -48,25 +48,21 @@ func (t TaskType[T]) Enqueue(ctx context.Context, e Enqueuer, p T, opts ...Enque
 	return e.Enqueue(ctx, t.name, b, opts...)
 }
 
-// errEmptyPayload is a task with no payload; pkg/json would decode it as the zero value without error.
-var errEmptyPayload = errors.New("empty payload")
+// TaskHandler handles the decoded payload of a contract task and returns its disposition, the same shape as an event
+// handler in knats.
+type TaskHandler[T any] func(ctx context.Context, payload T, d DeliveryInfo) HandlerResult
 
 // Handle registers a strongly typed handler.
 //
-// The error returned when decoding fails already carries asynq.SkipRetry: a bad payload can never be decoded, so
-// retrying it like an ordinary failure would only spin through MaxRetry attempts before archiving it. Here it goes
-// straight to the archived state.
-func (t TaskType[T]) Handle(r HandlerRegistrar, fn func(ctx context.Context, p T) error) {
-	r.HandleFunc(t.name, func(ctx context.Context, payload []byte) error {
+// A payload that does not decode (empty or broken) is Failed without calling fn: it never will decode, so retrying it
+// would only spin through MaxRetry attempts before archiving it.
+func (t TaskType[T]) Handle(r HandlerRegistrar, fn TaskHandler[T]) {
+	r.HandleFunc(t.name, func(ctx context.Context, payload []byte, d DeliveryInfo) HandlerResult {
 		var p T
-		err := errEmptyPayload
-		if len(payload) > 0 {
-			err = json.UnmarshalBytes(payload, &p)
+		if err := json.UnmarshalBytes(payload, &p); err != nil {
+			return Failed(fmt.Errorf("kasynq: decode %s payload: %w", t.name, err))
 		}
-		if err != nil {
-			return fmt.Errorf("kasynq: decode %s payload: %w", t.name, errors.Join(err, asynq.SkipRetry))
-		}
-		return fn(ctx, p)
+		return fn(ctx, p, d)
 	})
 }
 

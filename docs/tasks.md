@@ -87,14 +87,30 @@ func NewWorkerSetup(indexer *service.Indexer) kasynq.WorkerSetup {
     }
 }
 
-func (s *Indexer) IndexNote(ctx context.Context, p biz.IndexNotePayload) error {
-    // An error retries per the retry policy; when retries run out the task is archived.
-    return s.uc.Index(ctx, p.NoteID)
+func (s *Indexer) IndexNote(ctx context.Context, p biz.IndexNotePayload, d kasynq.DeliveryInfo) kasynq.HandlerResult {
+    if p.NoteID <= 0 {
+        return kasynq.Failed(fmt.Errorf("invalid note id %d", p.NoteID)) // never succeeds: archive now
+    }
+    if err := s.uc.Index(ctx, p.NoteID); err != nil {
+        return kasynq.RetryLater(err)
+    }
+    return kasynq.OK()
 }
 ```
 
-**A payload that does not decode is not retried**: it never will decode, so `Handle` marks the error `SkipRetry` and
-the task goes straight to the archive without using up retries.
+A handler returns one of three results, the same three an event handler returns (see [messaging](messaging.md)):
+
+- `kasynq.OK()`: done.
+- `kasynq.RetryLater(err)`: run again per the retry policy (`MaxRetry`, backoff); when the retries run out the task is
+  archived with `err` as its last error.
+- `kasynq.Failed(err)`: archive now without spending the retries. Return it for what retrying cannot fix, so a task
+  that never succeeds is not run `MaxRetry` times first.
+
+`DeliveryInfo` carries `RetryAttempts` (0 on the first run), to give up after a number of attempts of your choosing,
+and `TaskID`, unchanged across retries, to deduplicate side effects.
+
+**A payload that does not decode is Failed**, an empty one included: it never will decode, so `Handle` archives it
+without calling the handler or using up retries.
 
 Registering a task name twice, or an empty name, is a startup error. asynq's `ServeMux.Handle` panics on it; kasynq
 recovers that into an error, records it, and `NewWorkerServer` / `NewNamedWorkerServer` return it after the setup has
@@ -139,6 +155,12 @@ holds it; other replicas wait in `Start` and are a hot standby. Deploy as many r
 - The lease is per application name, so applications sharing one Redis do not block each other; two different
   applications with the same `app.domain` and `app.name` would.
 
+**Queues are not per application.** Queue names go to asynq as written, so applications sharing one Redis database
+and a queue name (`default` included) take each other's tasks; a task picked up by a worker without its handler fails
+until it is archived. Give each application its own Redis database or its own queue names (`asynq.<name>.queues` on
+the worker, `kasynq.Queue` when enqueueing). Queue names are not prefixed automatically: the producer and the worker
+of a task can be different applications.
+
 ## Byte level
 
 For a custom encoding (protobuf, an encrypted payload) or a task name chosen at run time, skip the task contract;
@@ -147,7 +169,7 @@ the payload goes in and out unchanged:
 ```go
 info, err := taskClient.Enqueue(ctx, "note:custom", payloadBytes, kasynq.Queue("low"))
 
-r.HandleFunc("note:custom", func(ctx context.Context, payload []byte) error { ... })
+r.HandleFunc("note:custom", func(ctx context.Context, payload []byte, d kasynq.DeliveryInfo) kasynq.HandlerResult { ... })
 
 entryID, err := r.Register("@every 1h", "note:custom", payloadBytes)
 ```
