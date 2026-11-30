@@ -612,7 +612,7 @@ func (x *Database) GetLogLevel() string {
 
 type Redis struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// At least one address: go-redis silently falls back to 127.0.0.1:6379 for an empty list (v9.22.0 universal.go:182).
+	// At least one address: go-redis silently falls back to 127.0.0.1:6379 for an empty list (v9.24.1 universal.go:262).
 	// The mode is decided by go-redis's UniversalClient from the config: with master_name it is sentinel mode and addr
 	// holds the sentinel addresses; otherwise one address is standalone and several are a cluster.
 	Addr     []string `protobuf:"bytes,1,rep,name=addr,proto3" json:"addr,omitempty"`
