@@ -42,6 +42,9 @@ done
 step "buf lint and doc links"
 make -s lint
 
+step "proto breaking changes against main"
+make -s breaking
+
 step "English only (scripts/english-allow.list)"
 scripts/check-english.sh
 
