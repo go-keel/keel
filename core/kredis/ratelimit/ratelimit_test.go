@@ -43,7 +43,9 @@ func TestAllow_LimitBelowOne(t *testing.T) {
 }
 
 func TestNew_InvalidBucket(t *testing.T) {
-	if _, err := ratelimit.New(nil, 0); err == nil {
-		t.Fatal("non-positive bucket must fail")
+	for _, b := range []time.Duration{0, -time.Second, 500 * time.Microsecond} {
+		if _, err := ratelimit.New(nil, b); err == nil || !strings.Contains(err.Error(), "kredis.ratelimit-bucket") {
+			t.Errorf("bucket %v: got %v, want kredis.ratelimit-bucket", b, err)
+		}
 	}
 }

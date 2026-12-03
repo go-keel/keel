@@ -64,6 +64,9 @@ func NewHTTPServer(
 	chain *mw.Chain,
 	rawRegister ...RawRegister,
 ) (keel.Server, error) {
+	if config == nil || config.Config == nil || register == nil {
+		return nil, errs.Rules.New("api.invalid-params", "NewHTTPServer was called with a nil config or a nil register callback", "pass the config from kconfig.NewConfig and a non-nil HTTPServerRegister function")
+	}
 	if name == "" {
 		name = "default"
 	}
@@ -174,6 +177,9 @@ func NewGRPCServer(
 	register GRPCServerRegister,
 	chain *mw.Chain,
 ) (keel.Server, error) {
+	if config == nil || config.Config == nil || register == nil {
+		return nil, errs.Rules.New("api.invalid-params", "NewGRPCServer was called with a nil config or a nil register callback", "pass the config from kconfig.NewConfig and a non-nil GRPCServerRegister function")
+	}
 	if name == "" {
 		name = "default"
 	}

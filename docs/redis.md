@@ -129,4 +129,4 @@ if err != nil {
 - The price is quantisation: the counted span is between `window - bucket` and `window`, so the limiter errs on the
   lenient side and may let through about `limit × bucket / window` extra requests, but never rejects wrongly. Do not
   use it where the count must be exact.
-- The bucket length is fixed in `New`; a window that is not a whole number of buckets, or a limit below 1, is an error.
+- The bucket length is fixed in `New` (at least 1ms, or `kredis.ratelimit-bucket`); a window that is not a whole number of buckets, or a limit below 1, is an error.

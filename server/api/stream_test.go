@@ -54,11 +54,32 @@ func TestSSEWriter_MultilineData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSSEWriter: %v", err)
 	}
-	if err := sse.WriteEvent(stream.SSEEvent{Data: "line one\nline two"}); err != nil {
+	if err := sse.WriteEvent(stream.SSEEvent{Data: "line one\r\nline two\rline three\nline four"}); err != nil {
 		t.Fatalf("WriteEvent: %v", err)
 	}
-	if got, want := w.Body.String(), "data: line one\ndata: line two\n\n"; got != want {
+	if got, want := w.Body.String(), "data: line one\ndata: line two\ndata: line three\ndata: line four\n\n"; got != want {
 		t.Errorf("body = %q; want %q", got, want)
+	}
+}
+
+func TestSSEWriter_InvalidFieldNewline(t *testing.T) {
+	for _, ev := range []stream.SSEEvent{
+		{ID: "1\ndata: injected", Data: "ok"},
+		{ID: "1\r2", Data: "ok"},
+		{Event: "ping\nevent: evil", Data: "ok"},
+		{Event: "ping\r", Data: "ok"},
+	} {
+		w := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
+		sse, err := stream.NewSSEWriter(w)
+		if err != nil {
+			t.Fatalf("NewSSEWriter: %v", err)
+		}
+		if err := sse.WriteEvent(ev); err == nil || !strings.Contains(err.Error(), "api.sse-invalid-field") {
+			t.Errorf("event %+v: got %v, want api.sse-invalid-field", ev, err)
+		}
+		if w.Body.Len() != 0 || w.flushed != 0 {
+			t.Errorf("event %+v: wrote %q (flushed=%d) on error", ev, w.Body.String(), w.flushed)
+		}
 	}
 }
 

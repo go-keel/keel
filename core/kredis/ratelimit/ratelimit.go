@@ -73,12 +73,17 @@ type Limiter struct {
 	bucket time.Duration
 }
 
+// minBucket is the shortest bucket duration accepted. The Lua script computes bucket indices in milliseconds; a
+// sub-millisecond bucket truncates to 0ms and divides by zero, and a bare integer such as 60 is 60 nanoseconds.
+const minBucket = time.Millisecond
+
 // New creates a Limiter whose windows are counted in buckets of the given
 // length. Smaller buckets mean finer windows and more redis fields per key
-// (window/bucket), e.g. a 1h window with 5min buckets keeps 12 fields.
+// (window/bucket), e.g. a 1h window with 5min buckets keeps 12 fields. A bucket
+// under 1ms is rejected with kredis.ratelimit-bucket.
 func New(rdb redis.UniversalClient, bucket time.Duration) (*Limiter, error) {
-	if bucket <= 0 {
-		return nil, errs.Rules.New("kredis.ratelimit-bucket", fmt.Sprintf("ratelimit.New was called with bucket %v", bucket), "pass a positive bucket duration, such as time.Minute")
+	if bucket < minBucket {
+		return nil, errs.Rules.New("kredis.ratelimit-bucket", fmt.Sprintf("ratelimit.New was called with bucket %v", bucket), "pass a bucket duration of at least 1ms, such as time.Minute")
 	}
 	return &Limiter{rdb: rdb, bucket: bucket}, nil
 }

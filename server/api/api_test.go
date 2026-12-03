@@ -265,6 +265,24 @@ func TestNewGRPCServer_NoAuthSlotInChain(t *testing.T) {
 	}
 }
 
+func TestNewServer_InvalidParams(t *testing.T) {
+	validHTTP := httpConfig(&conf.Server_HTTP{Addr: "127.0.0.1:0"})
+	validGRPC := grpcConfig(&conf.Server_GRPC{Addr: "127.0.0.1:0"})
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"http nil config", func() error { _, err := api.NewHTTPServer(nil, "", func(*khttp.Server) {}, mw.Minimal()); return err }()},
+		{"http nil register", func() error { _, err := api.NewHTTPServer(validHTTP, "", nil, mw.Minimal()); return err }()},
+		{"grpc nil config", func() error { _, err := api.NewGRPCServer(nil, "", func(*kgrpc.Server) {}, mw.Minimal()); return err }()},
+		{"grpc nil register", func() error { _, err := api.NewGRPCServer(validGRPC, "", nil, mw.Minimal()); return err }()},
+	} {
+		if tc.err == nil || !strings.Contains(tc.err.Error(), "api.invalid-params") {
+			t.Errorf("%s: got %v, want api.invalid-params", tc.name, tc.err)
+		}
+	}
+}
+
 // startIPServer starts a server via the real NewHTTPServer. Both routes run through the middleware chain: /ip writes
 // GetRemoteIP back, /md writes the language and the metadata value named by the key query parameter, as "lang|value".
 func startIPServer(t *testing.T, chain *mw.Chain, clientIP *conf.Server_ClientIP) string {

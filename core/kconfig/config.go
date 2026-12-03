@@ -59,6 +59,11 @@ func NewConfig() (*Config, error) {
 		return nil, err
 	}
 	c := config.New(config.WithSource(sources...))
+	defer func() {
+		if err := c.Close(); err != nil {
+			slog.Warn("kconfig: close config source", "path", configPath, "error", err)
+		}
+	}()
 	if err := c.Load(); err != nil {
 		return nil, errs.Rules.Wrap(err, "kconfig.load", fmt.Sprintf("cannot load config file %s: %v", configPath, err), "run the process from the directory that holds configs/config.yaml and make sure the file is readable YAML")
 	}

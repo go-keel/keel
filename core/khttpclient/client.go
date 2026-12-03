@@ -99,7 +99,12 @@ func New(endpoint string, opts ...Option) (*resty.Client, func(), error) {
 			"pass a positive byte limit large enough for the expected responses; large downloads belong to another channel")
 	}
 
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
 	tr.TLSClientConfig = o.tlsConfig
 	var protocols http.Protocols
 	if o.h2c {

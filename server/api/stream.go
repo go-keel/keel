@@ -161,8 +161,15 @@ func NewSSEWriter(w http.ResponseWriter) (*SSEWriter, error) {
 	return &SSEWriter{w: w, flusher: f}, nil
 }
 
-// WriteEvent writes one SSE event and flushes immediately.
+// WriteEvent writes one SSE event and flushes immediately. ID and Event must not contain CR or LF (they would break
+// the SSE frame boundary and are rejected with api.sse-invalid-field).
 func (s *SSEWriter) WriteEvent(event SSEEvent) error {
+	if strings.ContainsAny(event.ID, "\r\n") {
+		return errs.Rules.New("api.sse-invalid-field", "SSEEvent.ID contains a CR or LF newline", "remove CR/LF characters from SSEEvent.ID before calling WriteEvent")
+	}
+	if strings.ContainsAny(event.Event, "\r\n") {
+		return errs.Rules.New("api.sse-invalid-field", "SSEEvent.Event contains a CR or LF newline", "remove CR/LF characters from SSEEvent.Event before calling WriteEvent")
+	}
 	if event.ID != "" {
 		if _, err := fmt.Fprintf(s.w, "id: %s\n", event.ID); err != nil {
 			return err
@@ -178,9 +185,11 @@ func (s *SSEWriter) WriteEvent(event SSEEvent) error {
 			return err
 		}
 	}
-	// SSE spec: a multi-line payload must prefix every line with "data: ", otherwise a line without a colon is
-	// dropped by the client as an unknown field and an empty line is dispatched early as an event boundary.
-	for _, line := range strings.Split(event.Data, "\n") {
+	// SSE spec: CR, LF and CRLF are all line terminators, and a multi-line payload must prefix every line with
+	// "data: ", otherwise a line without a colon is dropped by the client as an unknown field and an empty line is
+	// dispatched early as an event boundary.
+	normalized := strings.ReplaceAll(strings.ReplaceAll(event.Data, "\r\n", "\n"), "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
 		if _, err := fmt.Fprintf(s.w, "data: %s\n", line); err != nil {
 			return err
 		}

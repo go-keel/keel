@@ -129,10 +129,10 @@ Fix: pass a `time.Duration` longer than the work the lock protects, such as `30*
 
 ## kredis.ratelimit-bucket
 
-`ratelimit.New` was given a bucket duration of zero or less; windows are counted in buckets, so there would be nothing
-to count with.
+`ratelimit.New` was given a bucket duration under 1ms. The Lua script counts buckets in milliseconds, so anything shorter
+truncates to 0ms and divides by zero; a bare integer such as `60` is 60 nanoseconds.
 
-Fix: pass a positive bucket, such as `time.Minute`. See [the Redis component](redis.md).
+Fix: pass a `time.Duration` of at least 1ms, such as `time.Minute`. See [the Redis component](redis.md).
 
 ## kredis.ratelimit-window
 
@@ -410,6 +410,14 @@ internal error. `mw.WithSentinel` records the group's errors on the chain.
 Fix: pass a non-nil sentinel error, handler, message and build function, or drop the call. See
 [middleware chains](middleware.md).
 
+## api.invalid-params
+
+`api.NewHTTPServer` or `api.NewGRPCServer` was called with a nil config (or nil embedded `*conf.Config`) or a nil
+register callback. Neither has a usable default.
+
+Fix: pass the config from `kconfig.NewConfig` and a non-nil `HTTPServerRegister` / `GRPCServerRegister` function. See
+[the HTTP server](http.md) and [the gRPC server](grpc.md).
+
 ## api.http-config-missing
 
 `api.NewHTTPServer` was given the name of a `server.http.<name>` section the config does not have (or the config has no
@@ -463,6 +471,13 @@ your own middleware. Without flushing, events would be buffered instead of strea
 
 Fix: pass the writer the server handed to the handler, or make the wrapper implement `Flush`. See
 [the HTTP server](http.md).
+
+## api.sse-invalid-field
+
+`(*api.SSEWriter).WriteEvent` was given an `SSEEvent.ID` or `SSEEvent.Event` containing a CR (`\r`) or LF (`\n`). Newlines
+in those header fields break the SSE frame boundary and can inject extra events.
+
+Fix: remove CR/LF characters from `ID` and `Event` before calling `WriteEvent`. See [the HTTP server](http.md).
 
 ## api.health-route-conflict
 
