@@ -87,6 +87,18 @@ func TestGroup_DefaultUnmatched(t *testing.T) {
 	}
 }
 
+// The default fallback keeps the message generic but carries the original error as the cause, for the request log.
+func TestGroup_DefaultFallbackKeepsCause(t *testing.T) {
+	h := sentinel.NewGroup().Middleware()(func(ctx context.Context, req any) (any, error) {
+		return nil, fmt.Errorf("query sys_user: %w", errUnknown)
+	})
+	_, err := h(context.Background(), nil)
+	ke := kerrors.FromError(err)
+	if ke.Code != 500 || ke.Message != "internal error" || !errors.Is(ke.Unwrap(), errUnknown) {
+		t.Fatalf("expected 500 internal error caused by errUnknown, got %v", err)
+	}
+}
+
 func TestGroup_NoErrorPassesThrough(t *testing.T) {
 	sg := sentinel.NewGroup()
 	h := sg.Middleware()(func(ctx context.Context, req any) (any, error) {

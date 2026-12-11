@@ -118,10 +118,11 @@ func (g *Group) translate(ctx context.Context, err error) error {
 	return g.defaultFunc(ctx, err)
 }
 
-// InternalWithLog logs the error and returns a generic internal server error.
+// InternalWithLog logs the error and returns a generic internal server error. The original error is attached as the
+// cause, so the request log line shows it too; Kratos never sends the cause to the caller.
 func InternalWithLog(ctx context.Context, err error) error {
 	slog.ErrorContext(ctx, "sentinel: unhandled error", "error", err)
-	return kerrors.New(kerrors.UnknownCode, "INTERNAL", "internal error")
+	return kerrors.New(kerrors.UnknownCode, "INTERNAL", "internal error").WithCause(err)
 }
 
 // Convenience HandlerFunc constructors.

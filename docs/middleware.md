@@ -219,7 +219,8 @@ Unmatched errors, in order: a Kratos error carrying details (from a downstream s
 `context.Canceled` or a gRPC status `Canceled` (a stream whose client went away) becomes 499 `CANCELED`;
 `context.DeadlineExceeded` or a gRPC status `DeadlineExceeded` becomes 504 `DEADLINE_EXCEEDED`; anything else
 goes to the fallback, by default `sentinel.InternalWithLog`, which logs the error and returns 500 `INTERNAL` with the
-message `internal error`.
+message `internal error`, the original error attached as its cause: the request log line (`middleware/logging`) shows it,
+the caller never sees it.
 
 Without sentinel nothing hides error text. `Default` does not include it and the server has no custom error encoder,
 so Kratos returns an unrecognised error's full `err.Error()` as a 500 message, table names and all; a `%w` chain does
